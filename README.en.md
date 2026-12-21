@@ -17,7 +17,7 @@ Bring .ics files exported from Google Calendar, Apple Calendar, Outlook and the 
 - Importing the same file again skips those imported before and still there, leaving changes made to them alone; those deleted come in again.
 - Under "Calendars imported" are the calendars the plugin made, to delete whole; the change log undoes it.
 
-## What becomes what
+### What becomes what
 
 | In the .ics | In NextTodo |
 |---|---|
