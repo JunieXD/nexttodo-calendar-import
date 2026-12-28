@@ -1,13 +1,16 @@
 {
   "name": { "zh": "导入日历", "en": "Calendar import" },
-  "description": { "zh": "把别的日历导出的 .ics 文件导入为日程或事项，带上重复和提醒", "en": "Import .ics files from other calendars as events or tasks, with their repeats and reminders" },
+  "description": { "zh": "订阅别的日历，日程自动更新；也能导入 .ics 文件", "en": "Subscribe to other calendars, their events kept up to date, or import .ics files" },
   "author": { "name": "NextTodo" },
-  "version": "1.0.1",
-  "api": "1.2",
+  "version": "1.1.0",
+  "api": "1.10",
   "categories": ["integration"],
   "icon": "icon.svg",
   "screens": ["phone", "computer"],
   "screenshots": ["screenshot.png"],
-  "permissions": ["read", "write"],
-  "pages": [{ "id": "import", "title": { "zh": "导入日历", "en": "Calendar import" }, "icon": "icon.svg", "file": "index.html" }]
+  "permissions": ["read", "write", "network"],
+  "network": ["*"],
+  "network_reason": { "zh": "读取订阅的日历，用户名和密码只发给该日历的服务器", "en": "Reads the calendars subscribed to; the user name and password go to that calendar's server alone" },
+  "pages": [{ "id": "import", "title": { "zh": "导入日历", "en": "Calendar import" }, "icon": "icon.svg", "file": "index.html" }],
+  "background": "background.html"
 }

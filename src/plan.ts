@@ -52,14 +52,14 @@ export function plan(cal: Calendar, today: string, untitled: string): Plan {
 }
 
 /** One time of `i`, starting on day `d` on its own clock, on this device's: when it starts and ends, and as instants. */
-interface Time {
+export interface Time {
   start: When;
   end: When;
   startAt: number;
   endAt: number;
 }
 
-function timeOf(i: Item, d: string): Time {
+export function timeOf(i: Item, d: string): Time {
   const s = i.start!;
   if (!s.time) {
     const start = { date: d };
@@ -72,16 +72,22 @@ function timeOf(i: Item, d: string): Time {
   return { start: at(startAt), end: at(endAt), startAt, endAt };
 }
 
+/** What `i` is called and about: where it is on the first line, then what is said of it, and its address where that isn't in there. */
+export function words(i: Item, untitled: string): { title: string; description?: string } {
+  const about = plain(i.description);
+  const description = text([oneLine(i.location), about, about.includes(i.url) || i.location.includes(i.url) ? "" : i.url].filter(Boolean).join("\n\n"));
+  return { title: oneLine(i.title) || untitled, ...(description && { description }) };
+}
+
 function entry(i: Item, today: string, untitled: string, overridden: boolean): Entry | { unknown: string } {
-  const title = oneLine(i.title) || untitled;
-  const description = text([oneLine(i.location), plain(i.description)].filter(Boolean).join("\n\n"));
+  const fields = words(i, untitled);
+  const { title } = fields;
   const head = {
     key: i.uid ? (i.recurrenceId ? `${i.uid}|${i.recurrenceId}` : i.uid) : `${i.kind}|${title}|${i.start?.date ?? ""}|${i.start?.time ?? ""}`,
     kind: i.kind,
     title,
-    changed: !!i.rule && (i.exceptions || overridden),
+    changed: !!i.rule && (i.except.length > 0 || overridden),
   };
-  const fields = { title, ...(description && { description }) };
   if (!i.start) return { ...head, past: i.done, once: false, lost: false, fields: { ...fields, ...(i.done && done(i.doneAt ?? Date.now())) } };
 
   const rule = i.rule;
@@ -190,7 +196,7 @@ export function copy(r: Rule, start: string, shift: number): Omit<Repeat, "until
 /** An event's alarms as NextTodo's reminders, for time `t`: before its start where it has a span and rings by then,
  * else before its due. One ringing after it ends is a reminder at that time on its own, if it doesn't repeat; one
  * repeating can't have it, nor one more than 30 days ahead: `lost`. */
-function reminders(alarms: Alarm[], t: Time, span: boolean, repeating: boolean, today: string) {
+export function reminders(alarms: Alarm[], t: Time, span: boolean, repeating: boolean, today: string) {
   const r = { due: [] as Remind[], from: [] as Remind[], at: [] as { date: string; time: string }[], lost: false };
   for (const a of alarms.slice(0, REMINDERS)) {
     const ring = "at" in a ? a.at : (a.fromEnd ? t.endAt : t.startAt) + a.minutes * 60_000;

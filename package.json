@@ -6,10 +6,10 @@
     "dev": "nexttodo-plugin dev",
     "build": "tsc && nexttodo-plugin build",
     "check": "nexttodo-plugin check",
-    "test": "TZ=Asia/Shanghai node --test test/plan.test.ts && TZ=America/New_York node --test test/new-york.test.ts"
+    "test": "TZ=Asia/Shanghai node --test test/plan.test.ts test/subscription.test.ts test/syncing.test.ts && TZ=America/New_York node --test test/new-york.test.ts"
   },
   "devDependencies": {
-    "@nexttodo/plugin": "^1.3.0",
+    "@nexttodo/plugin": "^1.10.0",
     "typescript": "^6.0.3",
     "vite": "^8.3.5"
   }

@@ -2,11 +2,27 @@
 
 [简体中文](README.md)
 
-Bring .ics files exported from Google Calendar, Apple Calendar, Outlook and the like into NextTodo in one go: events come with their repeats and reminders, to see in NextTodo's calendar and be reminded of on time.
+Bring other calendars into NextTodo: those subscribed to are kept up to date, events added, moved and called off alike, and exported .ics files come in in one go. See the events in NextTodo's calendar and be reminded of them on time.
 
 ## How to use
 
-- Once installed, a Calendar import page is added. Tap "Choose an .ics file" and pick the file exported from the other calendar (in Google Calendar under Settings → Import & export → Export, in Apple Calendar under File → Export).
+Once installed, a Calendar import page is added.
+
+### Subscribing
+
+- Tap "Subscribe to a calendar". There are two ways:
+  - **Calendar link**: starting with `https://` or `webcal://`, mostly ending in `.ics`. In Google Calendar's settings on the web, pick the calendar and copy "Secret address in iCal format"; in Outlook on the web, publish the calendar under Settings → Calendar → Shared calendars and copy the ICS link.
+  - **Sign in with an account** (CalDAV): iCloud, WeCom, DingTalk, Feishu, QQ Mail, NetEase Mail and business mail, Alibaba Mail, and others such as Nextcloud, Synology and Fastmail. Where the user name and password come from is explained once you pick one; most want a password made for apps. Where an account has several calendars, pick which.
+- Events go into "Calendar: <its name>", shown in the calendar, its widget and reminders, not in Next or the folder tree; they are as the calendar has them and can't be changed in NextTodo. The colour is the calendar's.
+- Those of the last 30 days and the year ahead are listed; each time of a repeating one is an event of its own, up to 60 days ahead, with those deleted or changed on their own as the calendar has them. Not those called off, nor those you declined. Once over, they are marked done by themselves. Where how one repeats can't be read (hourly, say), only its first time is listed, and the calendar's page says which; a calendar with more than 5000 events can't be subscribed to.
+- Times are by the zone of the device that updates them. A device taken to another zone puts them on the clock there after a day, or at once with "Sync now".
+- A device with NextTodo open updates them every 30 minutes, and as you come back to NextTodo; open a calendar subscribed to and tap "Sync now" to do it at once.
+- A password is kept only on the device it was typed on, which does the updating; the events show on the others all the same, and with the password typed there too, either can update them. It is sent only to the server entered and the hosts under it (with iCloud, its others too); where the server points to another site, it says so and stops. Links need no password: every device can.
+- Subscribing doesn't work on the web used without a server.
+
+### Importing files
+
+- Tap "Choose an .ics file" and pick the file exported from the other calendar (in Google Calendar under Settings → Import & export → Export, in Apple Calendar under File → Export).
 - First comes a preview: how many will come in, events and to-dos; those imported before are skipped; those repeating in a way that can't be copied are listed by title, and only their next time comes.
 - Import as:
   - **Events** (the default): into "Calendar: <its name>", a folder the plugin makes, shown in the calendar, its widget and reminders, not in Next or the folder tree; they can be changed and deleted. Events aren't to-dos: in Next they would bury what there is to do.
@@ -15,9 +31,11 @@ Bring .ics files exported from Google Calendar, Apple Calendar, Outlook and the 
 - By default only those from today on come in, with repeating ones not ended; with "Import earlier ones too", the earlier ones come in as well, marked done.
 - Once done it says "Imported N", with Undo, which deletes what the import made; the change log can undo that too. NextTodo takes at most 1000 changes at once: more come in in batches. If one fails, those imported stay; tap Import again to bring in the rest.
 - Importing the same file again skips those imported before and still there, leaving changes made to them alone; those deleted come in again.
-- Under "Calendars imported" are the calendars the plugin made, to delete whole; the change log undoes it.
+- Under "Calendars imported" are the calendars made by importing, to delete whole; the change log undoes it. Imported as events, they are marked done once over, repeating ones going on to their next time.
 
 ### What becomes what
+
+When a file is imported (subscribed to, only repeats differ, see above):
 
 | In the .ics | In NextTodo |
 |---|---|
@@ -34,5 +52,6 @@ Bring .ics files exported from Google Calendar, Apple Calendar, Outlook and the 
 
 - Read (`read`): reads folders and tasks, to choose a folder and skip those imported before that are still there.
 - Write (`write`): puts to-dos, and events imported as tasks, into the folder chosen; Undo deletes what the import made.
+- Connect to any site (`network`): reads the calendars subscribed to, which may be anywhere. It connects to those alone, and sends the user name and password to that calendar's server only.
 
 This is an official [NextTodo](https://github.com/JunieXD/NextTodo) plugin, written from the [plugin template](https://github.com/JunieXD/nexttodo-plugin-template).

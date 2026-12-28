@@ -1,9 +1,12 @@
-// The page: choose an .ics file, see what it holds and how it comes in, import it in batches as NextTodo takes them, undo
-// it; and the calendars imported before, to delete (README.md#怎么用).
+// The page: the calendars subscribed to (`subscribing.ts`); and choose an .ics file, see what it holds and how it comes in, import
+// it in batches as NextTodo takes them, undo it; and the calendars imported before, to delete (README.md#怎么用).
 
 import type { Data, Folder, FolderId, PluginOp, TaskId } from "@nexttodo/plugin";
 import { readCalendar } from "./ics.ts";
 import { type Entry, type Plan, plan } from "./plan.ts";
+import { button, el, link, row, run as started, slot } from "./dom.ts";
+import { Subscribing } from "./subscribing.ts";
+import { folderName } from "./subscriptions.ts";
 import { say } from "./text.ts";
 import "./style.css";
 
@@ -46,49 +49,41 @@ const today = () => {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 };
 
-function el(tag: string, attrs: Record<string, string | boolean> = {}, ...children: (Node | string)[]) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) if (v !== false) e.setAttribute(k, v === true ? "" : v);
-  e.append(...children);
-  return e;
-}
-const slot = (name: string, ...children: (Node | string)[]) => el("span", { slot: name }, ...children);
-const button = (text: string, onClick: () => void, variant?: string) => {
-  const b = el("nt-button", variant ? { variant } : {}, text);
-  b.addEventListener("click", onClick);
-  return b;
-};
 const list = (titles: string[]) => titles.join(nt.context.language === "zh" ? "、" : ", ");
 
-/** Runs what a tap starts, telling the user what went wrong; nothing while an import goes in, from a page drawn before
- * it began too. */
+/** `run`, but nothing while an import goes in, from a page drawn before it began too. */
 const run = (work: () => Promise<unknown> | void) => () => {
-  if (importing) return;
-  void Promise.resolve(work()).catch((e: unknown) => nt.ui.toast(e instanceof Error ? e.message : String(e)));
+  if (!importing) started(work)();
 };
 
 const own = (data: Data) => data.folders.filter((f) => f.plugin?.id === nt.context.plugin);
-/** The folder's name, as NextTodo takes one: one line without `/`, at most 100 characters. */
-const calendarName = (name: string) =>
-  Array.from(say().folderName(name.replace(/\//g, "／")).replace(/\s+/g, " ").trim())
-    .slice(0, 100)
-    .join("");
+/** The calendars imported from files: one subscribed to keeps nothing put in it. */
+const imported = (data: Data) => own(data).filter((f) => !subscribing.has(f.id));
 
 /** Drawn in turn: one started later wins over one still reading. */
 let drawing = 0;
 async function draw() {
   const turn = ++drawing;
-  const [data, kept] = await Promise.all([nt.data(), nt.storage.get(KEPT) as Promise<Kept | undefined>]);
+  const [data, kept] = await Promise.all([nt.data(), nt.storage.get(KEPT) as Promise<Kept | undefined>, subscribing.read()]);
   if (turn !== drawing) return;
+  if (subscribing.open) {
+    const nodes = subscribing.pages(data);
+    // Put in again, what is being filled in would lose the focus.
+    if (nodes.some((n, i) => page.childNodes[i] !== n)) page.replaceChildren(...nodes);
+    return;
+  }
   page.replaceChildren(...(finished && made ? done(made) : read ? preview(read, data, kept ?? {}) : start(data)));
 }
+const subscribing = new Subscribing(() => void draw());
 
 function start(data: Data) {
   const t = say();
-  const pick = el("nt-row", { clickable: true, chevron: true }, t.pick, slot("sub", t.pickSub));
-  pick.addEventListener("click", run(choose));
-  const folders = own(data);
-  return [el("nt-card", {}, pick), ...(folders.length ? [el("nt-card", { label: t.imported }, ...folders.map((f) => calendarRow(f, data)))] : [])];
+  const folders = imported(data);
+  return [
+    ...subscribing.cards(data),
+    el("nt-card", { label: t.fromFile }, link(t.pick, t.pickSub, run(choose))),
+    ...(folders.length ? [el("nt-card", { label: t.imported }, ...folders.map((f) => calendarRow(f, data)))] : []),
+  ];
 }
 
 function calendarRow(f: Folder, data: Data) {
@@ -111,7 +106,7 @@ async function choose() {
   if (!file) return;
   const cal = readCalendar(await file.text());
   if (!cal.items.length) return void nt.ui.toast(say().notIcs);
-  read = { name: cal.name ?? file.name.replace(/\.ics$/i, ""), ...plan(cal, today(), say().untitled), unreadable: cal.unreadable };
+  read = { name: cal.name ?? file.name.replace(/\.ics$/i, ""), ...plan(cal, today(), say().untitled), unreadable: cal.unreadable.length };
   made = null;
   finished = false;
   as = "events";
@@ -134,7 +129,6 @@ function preview(r: Read, data: Data, kept: Kept) {
   const pastOnes = fresh.filter((e) => e.past).length;
   const hasEvents = r.entries.some((e) => e.kind === "event");
   const hasTodos = r.entries.some((e) => e.kind === "todo");
-  const row = (text: string, sub?: string) => el("nt-row", {}, text, ...(sub ? [slot("sub", sub)] : []));
 
   const what = el(
     "nt-card",
@@ -153,7 +147,7 @@ function preview(r: Read, data: Data, kept: Kept) {
     as = (kind as HTMLElement & { value: "events" | "tasks" }).value;
     void draw();
   });
-  const asCard = el("nt-card", { label: t.as }, el("div", { class: "pad" }, kind), slot("note", as === "events" ? t.asEventsNote(calendarName(r.name)) : t.asTasksNote));
+  const asCard = el("nt-card", { label: t.as }, el("div", { class: "pad" }, kind), slot("note", as === "events" ? t.asEventsNote(folderName(r.name, [])) : t.asTasksNote));
 
   const place = el("nt-row", { clickable: true, chevron: true }, t.into, slot("end", (into && data.folders.find((f) => f.id === into)?.name) || t.root));
   place.addEventListener(
@@ -210,12 +204,13 @@ async function importAll(r: Read, chosen: Entry[], data: Data, stored: Kept) {
   let calendar: FolderId | undefined;
   let newFolder: FolderId | undefined;
   if (as === "events" && chosen.some((e) => e.kind === "event")) {
-    const name = calendarName(r.name);
+    const name = folderName(r.name, []);
     // Going on from a try that stopped, in the folder it made, whatever it is called now.
-    calendar = (made?.folder && data.folders.some((f) => f.id === made!.folder) ? made.folder : undefined) ?? own(data).find((f) => f.name === name)?.id;
+    calendar = (made?.folder && data.folders.some((f) => f.id === made!.folder) ? made.folder : undefined) ?? imported(data).find((f) => f.name === name)?.id;
     if (!calendar) {
       calendar = newFolder = nt.id();
-      ops.push({ op: { op: "folder.create", id: calendar, name, access: "edit", show: ["calendar", "reminders"] } });
+      const taken = own(data).map((f) => f.name);
+      ops.push({ op: { op: "folder.create", id: calendar, name: folderName(r.name, taken), access: "edit", show: ["calendar", "reminders"] } });
     }
   }
   for (const e of chosen) {

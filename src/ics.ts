@@ -39,8 +39,11 @@ export type Alarm = { at: number } | { minutes: number; fromEnd: boolean };
 export interface Item {
   kind: "event" | "todo";
   uid?: string;
-  /** Which time of a repeating one this changes on its own, as written. */
+  /** Which time of a repeating one this changes on its own, as written, and when that is. */
   recurrenceId?: string;
+  replaces?: Moment;
+  /** Whether it changes all the times after that one too, `RANGE=THISANDFUTURE`. */
+  onward: boolean;
   title: string;
   description: string;
   location: string;
@@ -53,9 +56,16 @@ export interface Item {
   done: boolean;
   doneAt?: number;
   rule?: Rule;
-  /** Whether some of its times are left out, `EXDATE`. */
-  exceptions: boolean;
+  /** Its times left out, `EXDATE`, and those besides its rule's, `RDATE`, some lasting as long as they say themselves. */
+  except: Moment[];
+  also: { start: Moment; length?: Length }[];
   alarms: Alarm[];
+  /** Called off, `STATUS:CANCELLED`. */
+  cancelled: boolean;
+  /** Who of those invited said no, by their addresses in lowercase. */
+  declined: string[];
+  /** Where to join it, or read more. */
+  url: string;
 }
 
 export interface Length {
@@ -66,11 +76,15 @@ export interface Length {
   byClock?: boolean;
 }
 
+/** `#rrggbb`. */
+export type Color = `#${string}`;
+
 export interface Calendar {
   name?: string;
+  color?: Color;
   items: Item[];
-  /** Events without a start that can be read. */
-  unreadable: number;
+  /** Events without a start that can be read, by title. */
+  unreadable: string[];
 }
 
 interface Line {
@@ -88,19 +102,23 @@ interface Component {
 export function readCalendar(text: string): Calendar {
   const root = tree(lines(text));
   const cals = root.children.filter((c) => c.type === "VCALENDAR");
-  const cal: Calendar = { items: [], unreadable: 0 };
+  const cal: Calendar = { items: [], unreadable: [] };
   for (const c of cals) {
-    cal.name ??= value(c, "X-WR-CALNAME") || undefined;
+    cal.name ??= value(c, "X-WR-CALNAME") || value(c, "NAME") || undefined;
+    cal.color ??= colorOf(value(c, "X-APPLE-CALENDAR-COLOR") || value(c, "COLOR"));
     const zones = zonesOf(c);
     for (const x of c.children) {
       if (x.type !== "VEVENT" && x.type !== "VTODO") continue;
       const item = readItem(x, zones);
       if (item) cal.items.push(item);
-      else cal.unreadable++;
+      else cal.unreadable.push(value(x, "SUMMARY"));
     }
   }
   return cal;
 }
+
+/** `s`, a calendar's colour, as `#rrggbb`: how opaque it is may come after; none of one given by a name. */
+export const colorOf = (s: string) => /^#[\da-f]{6}/i.exec(s.trim())?.[0].toLowerCase() as Color | undefined;
 
 function lines(text: string): Line[] {
   const unfolded: string[] = [];
@@ -163,35 +181,76 @@ const prop = (c: Component, name: string) => c.props.find((p) => p.name === name
 const value = (c: Component, name: string) => unescape(prop(c, name)?.value ?? "").trim();
 const unescape = (v: string) => v.replace(/\\([\\;,nN])/g, (_, c: string) => (c === "n" || c === "N" ? "\n" : c));
 
-/** Offsets of the zones the file defines itself, by `TZID`: their standard time's, for names this device doesn't
- * know, as Outlook's “China Standard Time”. */
-type Zones = Map<string, number>;
+/** The zones the file defines itself, by `TZID`: for names this device doesn't know, as Outlook's “Eastern Standard Time”. */
+type Zones = Map<string, Zone>;
 
 function zonesOf(cal: Component): Zones {
   const zones: Zones = new Map();
   for (const z of cal.children) {
     if (z.type !== "VTIMEZONE") continue;
     const id = value(z, "TZID");
-    const standard = z.children.find((c) => c.type === "STANDARD") ?? z.children[0];
-    const m = standard && /^([+-])(\d{2})(\d{2})/.exec(value(standard, "TZOFFSETTO"));
-    if (id && m) zones.set(id, (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) * 60_000);
+    const clocks = z.children.flatMap((c) => clockOf(c) ?? []);
+    if (id && clocks.length) zones.set(id, turning(clocks));
   }
   return zones;
 }
 
+/** A zone's standard or its summer time: how far ahead of UTC it is, and was till it first came on; and the instants it comes on, up to
+ * the end of year `y`. */
+interface Clock {
+  offset: number;
+  before: number;
+  first: number;
+  turns(y: number): number[];
+}
+
+function clockOf(c: Component): Clock | null {
+  const offsetOf = (name: string) => {
+    const m = /^([+-])(\d{2})(\d{2})/.exec(value(c, name));
+    return m && (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) * 60_000;
+  };
+  const offset = offsetOf("TZOFFSETTO");
+  if (offset === null) return null;
+  const start = when(prop(c, "DTSTART"), new Map());
+  if (!start) return { offset, before: offset, first: -Infinity, turns: () => [] };
+  // On the clock that goes until then.
+  const before = offsetOf("TZOFFSETFROM") ?? offset;
+  const first = { ...start, zone: () => before };
+  const rule = prop(c, "RRULE") && readRule(prop(c, "RRULE")!.value, first);
+  const besides = moments(c, "RDATE", new Map()).map((m) => m.date);
+  const turns = (y: number) => [...(rule && !rule.unknown ? starts(rule, first.date, `${y}-12-31`) : [first.date]), ...besides].filter((d) => d <= `${y}-12-31`).map((date) => instant({ ...first, date }));
+  return { offset, before, first: instant(first), turns };
+}
+
+/** The zone on whichever of `clocks` came on last; before any did, on the one that went until then. */
+function turning(clocks: Clock[]): Zone {
+  const earliest = clocks.reduce((a, b) => (b.first < a.first ? b : a));
+  const years = new Map<number, { at: number; offset: number }[]>();
+  const turns = (y: number) => {
+    if (!years.has(y)) years.set(y, clocks.flatMap((c) => c.turns(y).map((at) => ({ at, offset: c.offset }))).sort((a, b) => a.at - b.at));
+    return years.get(y)!;
+  };
+  return (t) => turns(new Date(t + DAY).getUTCFullYear()).findLast((x) => x.at <= t)?.offset ?? earliest.before;
+}
+
 function readItem(c: Component, zones: Zones): Item | null {
   const event = c.type === "VEVENT";
-  const start = when(prop(c, event ? "DTSTART" : "DUE"), zones);
+  const recurrence = prop(c, "RECURRENCE-ID");
+  // One time called off may be told by that time alone.
+  const start = when(prop(c, event ? "DTSTART" : "DUE") ?? (event ? recurrence : undefined), zones);
   if (event && !start) return null;
   const status = value(c, "STATUS").toUpperCase();
   const completed = when(prop(c, "COMPLETED"), zones);
   const ruleLine = prop(c, "RRULE");
-  const recurrenceId = prop(c, "RECURRENCE-ID")?.value.trim();
+  const recurrenceId = recurrence?.value.trim();
+  const replaces = when(recurrence, zones);
   const length = event && start ? lengthOf(c, start, zones) : undefined;
   return {
     kind: event ? "event" : "todo",
     uid: value(c, "UID") || undefined,
     ...(recurrenceId && { recurrenceId }),
+    ...(replaces && { replaces }),
+    onward: recurrence?.params.get("RANGE")?.toUpperCase() === "THISANDFUTURE",
     title: value(c, "SUMMARY"),
     description: value(c, "DESCRIPTION"),
     location: value(c, "LOCATION"),
@@ -200,14 +259,31 @@ function readItem(c: Component, zones: Zones): Item | null {
     done: !event && (status === "COMPLETED" || !!completed),
     ...(completed && { doneAt: instant(completed) }),
     rule: ruleLine && start ? readRule(ruleLine.value, start) : undefined,
-    exceptions: c.props.some((p) => p.name === "EXDATE"),
+    except: moments(c, "EXDATE", zones),
+    also: periods(c, zones),
     alarms: c.children.filter((a) => a.type === "VALARM").flatMap((a) => alarm(a, zones) ?? []),
+    cancelled: status === "CANCELLED",
+    declined: c.props.filter((p) => p.name === "ATTENDEE" && p.params.get("PARTSTAT")?.toUpperCase() === "DECLINED").map((p) => p.value.trim().toLowerCase().replace(/^mailto:/, "")),
+    url: value(c, "URL"),
   };
 }
 
-function lengthOf(c: Component, start: Moment, zones: Zones): Length | undefined {
-  const end = when(prop(c, "DTEND"), zones);
-  const duration = durationOf(value(c, "DURATION"));
+/** Those of lines `name`, several in one maybe, each written as its line says. */
+const each = (c: Component, name: string) => c.props.filter((p) => p.name === name).flatMap((p) => p.value.split(",").map((value) => ({ ...p, value })));
+const moments = (c: Component, name: string, zones: Zones) => each(c, name).flatMap((l) => when(l, zones) ?? []);
+
+/** `RDATE`, from when to when some, or how long. */
+const periods = (c: Component, zones: Zones) =>
+  each(c, "RDATE").flatMap((l) => {
+    const [from, to] = l.value.split("/");
+    const start = when({ ...l, value: from }, zones);
+    const length = start && to ? lasting(start, when({ ...l, value: to }, zones), durationOf(to.trim())) : undefined;
+    return start ? { start, ...(length && { length }) } : [];
+  });
+
+const lengthOf = (c: Component, start: Moment, zones: Zones) => lasting(start, when(prop(c, "DTEND"), zones), durationOf(value(c, "DURATION")));
+
+function lasting(start: Moment, end: Moment | null, duration: Length | null): Length | undefined {
   if (!start.time) {
     const days = end && !end.time ? daysBetween(start.date, end.date) - 1 : duration ? Math.ceil(duration.days + duration.ms / DAY) - 1 : 0;
     return days > 0 ? { days, ms: 0 } : undefined;
@@ -250,7 +326,7 @@ const KNOWN = new Set(["FREQ", "INTERVAL", "UNTIL", "COUNT", "BYDAY", "BYMONTHDA
 function readRule(v: string, start: Moment): Rule {
   const parts = new Map(v.split(";").map((p) => p.split("=") as [string, string | undefined]).map(([k, x]) => [k.trim().toUpperCase(), (x ?? "").trim().toUpperCase()]));
   const freq = parts.get("FREQ");
-  const numbers = (k: string) => (parts.get(k) ? parts.get(k)!.split(",").map(Number) : []);
+  const numbers = (k: string) => (parts.get(k) ? [...new Set(parts.get(k)!.split(",").map(Number))] : []);
   const byDay = (parts.get("BYDAY") ? parts.get("BYDAY")!.split(",") : []).map((d) => {
     const m = /^([+-]?\d+)?([A-Z]{2})$/.exec(d);
     return { n: m?.[1] ? Number(m[1]) : 0, day: m ? DAYS.indexOf(m[2]) + 1 : 0 };
@@ -301,8 +377,7 @@ function when(l: Line | undefined, zones: Zones): Moment | null {
   if (!t) return null;
   const tzid = l!.params.get("TZID");
   const known = tzid ? formatter(tzid) : null;
-  const fixed = tzid ? zones.get(tzid) : undefined;
-  const zone: Zone = t[7] ? UTC : known ? (x) => offsetIn(known, x) : fixed !== undefined ? () => fixed : null;
+  const zone: Zone = t[7] ? UTC : known ? (x) => offsetIn(known, x) : ((tzid && zones.get(tzid)) || null);
   return { date: `${t[1]}-${t[2]}-${t[3]}`, time: `${t[4]}:${t[5]}`, zone };
 }
 
@@ -319,6 +394,14 @@ export function instant(m: Moment): number {
   if (before === after) return wall - before;
   const zone = m.zone;
   return [wall - before, wall - after].filter((t) => zone(t) === wall - t).sort((a, b) => a - b)[0] ?? wall - before;
+}
+
+/** `m` moved as far as from `from` to `to`, by zone `zone`'s clock; on `to`'s day and hour where one of them has no time of day. */
+export function shifted(m: Moment, from: Moment, to: Moment, zone: Zone): Moment {
+  const [a, b, x] = [from, to, m].map((o): Moment => (o.time ? { ...wallIn(zone, instant(o)), zone } : o));
+  if (!a.time || !b.time || !x.time) return { ...to, date: addDays(x.date, daysBetween(a.date, to.time ? to.date : b.date)) };
+  const d = new Date(wall(x) + wall(b) - wall(a));
+  return { date: iso(d), time: `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`, zone };
 }
 
 /** Instant `t` on zone `zone`'s clock. */
@@ -421,7 +504,7 @@ export function* starts(rule: Rule, first: string, horizon: string): Generator<s
       const months = rule.byMonth.length ? rule.byMonth : rule.byDay.length || rule.byMonthDay.length ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] : [fm];
       days = [...new Set(months)].sort((a, b) => a - b).flatMap((m) => inMonth(rule, y, m, fd));
     }
-    if (rule.bySetPos.length) days = rule.bySetPos.flatMap((p) => days[p > 0 ? p - 1 : days.length + p] ?? []).sort();
+    if (rule.bySetPos.length) days = [...new Set(rule.bySetPos.flatMap((p) => days[p > 0 ? p - 1 : days.length + p] ?? []))].sort();
     for (const d of days) {
       if (d < first) continue;
       if (rule.until && d > rule.until) return;
