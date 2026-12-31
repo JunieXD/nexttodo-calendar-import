@@ -15,7 +15,9 @@ export interface Subscription {
   color?: Color;
   /** An .ics link, or a calendar of an account's. */
   url: string;
+  /** Whose user name and password it takes: a `link` may too. */
   account?: { server: string; user: string; me: string[] };
+  link?: true;
   /** Whose clock the events were last written by: one of another zone, on a trip say, leaves them be for a day. */
   zone?: string;
   /** When they were last known to be as they are; what of them isn't shown as it is; and why they last couldn't be brought in, `stop`
@@ -55,10 +57,10 @@ const pad = (n: number) => String(n).padStart(2, "0");
 export const dayOf = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const zoneHere = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-/** The calendar `url` leads to, of the days shown. */
-export function read(url: string, login: Login | null): Promise<Calendar> {
+/** The calendar a subscription is to, of the days shown. */
+export function read({ url, link }: Pick<Subscription, "url" | "link">, login: Login | null): Promise<Calendar> {
   const today = dayOf(new Date());
-  return login ? events(url, login, addDays(today, -PAST), addDays(today, FAR)) : linked(url);
+  return login && !link ? events(url, login, addDays(today, -PAST), addDays(today, FAR)) : linked(url, login);
 }
 
 /** What `nt.apply` takes at once. */
@@ -74,7 +76,7 @@ export async function bring(id: string, asked: boolean, got?: Calendar): Promise
   const password = await passwordOf(s);
   if (s.account && password === undefined) throw new Error(say().noPassword);
   try {
-    const cal = got ?? (await read(s.url, s.account ? { ...s.account, password: password! } : null));
+    const cal = got ?? (await read(s, s.account ? { ...s.account, password: password! } : null));
     return await alone(id, () => brought(id, cal, asked));
   } catch (e) {
     const failed = { why: e instanceof Error ? e.message : String(e), stop: e instanceof Unread && e.why !== "other" };

@@ -1,7 +1,7 @@
 // The part of the page on calendars subscribed to: those there are, one of them, and adding one, by a link or from an account.
 
 import type { Data } from "@nexttodo/plugin";
-import { type Found, type Login, address, find } from "./caldav.ts";
+import { type Found, type Login, Unread, address, find } from "./caldav.ts";
 import type { Calendar } from "./ics.ts";
 import { actions, button, el, link, row, run, slot, working } from "./dom.ts";
 import { type Subscription, bring, change, dayOf, forget, forgetPassword, keep, keepPassword, leave as unsubscribe, passwordOf, read, subscriptions } from "./subscriptions.ts";
@@ -102,18 +102,50 @@ export class Subscribing {
         ];
       case "link": {
         const url = field("url", "https://");
+        const user = field("text", "", "", "username");
+        const password = field("password", "", "", "current-password");
+        // Only for a link that asks for them, and for that one alone: changed, what was typed isn't to go to another's server.
+        const signIn = [labelled(t.user, user), labelled(t.password, password)];
+        const note = slot("note");
+        const asks = (on: boolean) => {
+          for (const e of signIn) e.hidden = !on;
+          note.textContent = on ? t.passwordNote : t.linkHelp;
+        };
+        asks(false);
+        url.addEventListener("input", () => {
+          user.value = password.value = "";
+          asks(false);
+        });
         const ok = button(t.subscribe(1), () => {});
         ok.addEventListener(
           "click",
           working(ok, t.subscribing, async () => {
             const at = address(url.value);
             if (!at) throw new Error(t.noAddress);
-            const cal = await read(at.href, null);
-            await this.add([{ name: cal.name || at.hostname, folder: nt.id(), url: at.href, ...(cal.color && { color: cal.color }) }], cal);
+            // Written into the address, as `https://name:password@…`: once, those typed after count.
+            if (at.username) {
+              [user.value, password.value] = [decodeURIComponent(at.username), decodeURIComponent(at.password)];
+              at.username = at.password = "";
+              url.value = at.href;
+            }
+            // As they are now: the form may be changed while the server is asked.
+            const account = user.value.trim() ? { server: at.origin, user: user.value.trim(), me: [] } : undefined;
+            const [link, typed] = [{ url: at.href, link: true } as const, password.value];
+            try {
+              const cal = await read(link, account ? { ...account, password: typed } : null);
+              if (account) await keepPassword(account, typed);
+              await this.add([{ name: cal.name || at.hostname, folder: nt.id(), ...(account ? { ...link, account } : { url: at.href }), ...(cal.color && { color: cal.color }) }], cal);
+            } catch (e) {
+              if (e instanceof Unread && e.why === "login" && signIn[0].hidden) {
+                asks(true);
+                (account ? password : user).focus();
+              }
+              throw e;
+            }
           }),
         );
-        entered([url], ok);
-        return [el("nt-card", {}, labelled(t.link, url), slot("note", t.linkHelp)), actions(ok)];
+        entered([url, user, password], ok);
+        return [el("nt-card", {}, labelled(t.link, url), ...signIn, note), actions(ok)];
       }
       case "account": {
         const { service } = at;
@@ -277,12 +309,13 @@ function field(type: string, placeholder: string, value = "", autocomplete = "of
   return el("input", { type, placeholder, value, autocomplete, autocapitalize: "off", spellcheck: "false" }) as HTMLInputElement;
 }
 
-/** Enter in the last of `inputs` is `ok`, in the others on to the next. */
+/** Enter in the last of `inputs` there now is `ok`, in the others on to the next. */
 const entered = (inputs: HTMLInputElement[], ok: HTMLElement) =>
   inputs.forEach((input, i) =>
     input.addEventListener("keydown", (e) => {
       if (e.key !== "Enter" || e.isComposing) return;
-      if (inputs[i + 1]) inputs[i + 1].focus();
+      const next = inputs.slice(i + 1).find((x) => !x.closest("[hidden]"));
+      if (next) next.focus();
       else ok.click();
     }),
   );

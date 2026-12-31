@@ -11,13 +11,13 @@ Once installed, a Calendar import page is added.
 ### Subscribing
 
 - Tap "Subscribe to a calendar". There are two ways:
-  - **Calendar link**: starting with `https://` or `webcal://`, mostly ending in `.ics`. In Google Calendar's settings on the web, pick the calendar and copy "Secret address in iCal format"; in Outlook on the web, publish the calendar under Settings → Calendar → Shared calendars and copy the ICS link.
+  - **Calendar link**: starting with `https://` or `webcal://`, mostly ending in `.ics`. In Google Calendar's settings on the web, pick the calendar and copy "Secret address in iCal format"; in Outlook on the web, publish the calendar under Settings → Calendar → Shared calendars and copy the ICS link. Where a link asks for a user name and password, they are typed once you tap "Subscribe".
   - **Sign in with an account** (CalDAV): iCloud, WeCom, DingTalk, Feishu, QQ Mail, NetEase Mail and business mail, Alibaba Mail, and others such as Nextcloud, Synology and Fastmail. Where the user name and password come from is explained once you pick one; most want a password made for apps. Where an account has several calendars, pick which.
 - Events go into "Calendar: <its name>", shown in the calendar, its widget and reminders, not in Next or the folder tree; they are as the calendar has them and can't be changed in NextTodo. The colour is the calendar's.
 - Those of the last 30 days and the year ahead are listed; each time of a repeating one is an event of its own, up to 60 days ahead, with those deleted or changed on their own as the calendar has them. Not those called off, nor those you declined. Once over, they are marked done by themselves. Where how one repeats can't be read (hourly, say), only its first time is listed, and the calendar's page says which; a calendar with more than 5000 events can't be subscribed to.
 - Times are by the zone of the device that updates them. A device taken to another zone puts them on the clock there after a day, or at once with "Sync now".
 - A device with NextTodo open updates them every 30 minutes, and as you come back to NextTodo; open a calendar subscribed to and tap "Sync now" to do it at once.
-- A password is kept only on the device it was typed on, which does the updating; the events show on the others all the same, and with the password typed there too, either can update them. It is sent only to the server entered and the hosts under it (with iCloud, its others too); where the server points to another site, it says so and stops. Links need no password: every device can.
+- A password is kept only on the device it was typed on, which does the updating; the events show on the others all the same, and with the password typed there too, either can update them. It is sent only to the server entered and the hosts under it (with iCloud, its others too); where the server points to another site, it says so and stops. A link without a password every device can update.
 - Subscribing doesn't work on the web used without a server.
 
 ### Importing files

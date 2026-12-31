@@ -84,6 +84,8 @@ const TEXT = {
     incomplete: (host: string) => `${host} 返回的日程不完整，稍后再试`,
     tooMany: (n: number) => `日程超过 ${n} 项，无法订阅`,
     goneThere: "该日历已不存在，或链接已失效",
+    linkLogin: "该链接需要用户名和密码",
+    wrongLinkLogin: "用户名或密码不正确",
     linkClosed: "该链接要登录才能打开，请使用公开或私密的订阅链接",
     notCalendar: "该链接打开的不是日历（.ics）",
     services: {
@@ -181,6 +183,8 @@ const TEXT = {
     incomplete: (host: string) => `${host} didn't return all the events, try later`,
     tooMany: (n: number) => `More than ${n} events: too many to subscribe to`,
     goneThere: "The calendar is gone, or the link no longer works",
+    linkLogin: "This link asks for a user name and password",
+    wrongLinkLogin: "Wrong user name or password",
     linkClosed: "This link asks to sign in: use a public or secret subscription link",
     notCalendar: "What this link opens isn't a calendar (.ics)",
     services: {

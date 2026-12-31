@@ -18,11 +18,11 @@ export interface Found {
   color?: Color;
 }
 
-type Why = "login" | "gone" | "elsewhere" | "other";
+type Why = "login" | "gone" | "elsewhere" | "closed" | "other";
 
-/** Why a calendar isn't read, `message` for the user: `login` where the server doesn't take the user name and password,
- * `gone` where there is none at the address any more, `elsewhere` where it is on a server they weren't given for; asking again
- * helps with none of these. */
+/** Why a calendar isn't read, `message` for the user: `login` where the server asks for a user name and password, or doesn't take
+ * those given, `gone` where there is none at the address any more, `elsewhere` where it is on a server they weren't given for,
+ * `closed` where a link doesn't open with them; asking again helps with none of these. */
 export class Unread extends Error {
   readonly why: Why;
   constructor(why: Why, message: string) {
@@ -52,29 +52,30 @@ const trusted = (server: URL, to: URL) =>
   (to.protocol === "https:" || to.protocol === server.protocol) &&
   (to.host === server.host || to.hostname.endsWith(`.${server.hostname}`) || [server, to].every((x) => ICLOUD.test(x.hostname)));
 
-/** What the server answers `method` at `url`, following it to where it sends on; none where it has nothing there. */
-async function ask(method: "PROPFIND" | "REPORT", url: URL, login: Login, depth: "0" | "1", body: string): Promise<{ url: URL; responses: Element[] } | null> {
-  for (let at = url, moves = 0; ; moves++) {
-    if (!trusted(new URL(login.server), at)) throw new Unread("elsewhere", say().elsewhere(at.origin));
-    const res = await nt.fetch(at, {
-      method,
-      redirect: "manual",
-      headers: { Authorization: `Basic ${base64(`${login.user}:${login.password}`)}`, Depth: depth, "Content-Type": "application/xml; charset=utf-8" },
-      body: `<?xml version="1.0" encoding="utf-8"?>${body}`,
-    });
+/** What the server answers at `url`, and where, following it to where it sends on; none where it goes on doing so. */
+async function reach(url: URL, { user, password, server }: Login, init: { method?: string; headers: Record<string, string>; body?: string }): Promise<{ at: URL; res: Response } | null> {
+  const headers = { Authorization: `Basic ${base64(`${user}:${password}`)}`, ...init.headers };
+  for (let at = url, moves = 0; moves <= 5; moves++) {
+    if (!trusted(new URL(server), at)) throw new Unread("elsewhere", say().elsewhere(at.origin));
+    const res = await nt.fetch(at, { ...init, headers, redirect: "manual" });
     const to = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
-    if (to) {
-      if (moves === 5) return null;
-      at = new URL(to, at);
-      continue;
-    }
-    if (res.status === 401) throw new Unread("login", say().wrongLogin);
-    if (res.status === 429 || res.status >= 500) throw new Unread("other", say().answered(at.hostname, res.status));
-    if (res.status !== 207) return null;
-    // Elements whose names begin with a colon, WeCom's.
-    const xml = new DOMParser().parseFromString((await res.text()).replace(/<(\/?):/g, "<$1"), "application/xml");
-    return xml.getElementsByTagName("parsererror").length ? null : { url: at, responses: all(xml, "response") };
+    if (!to) return { at, res };
+    at = new URL(to, at);
   }
+  return null;
+}
+
+/** What the server answers `method` at `url`; none where it has nothing there. */
+async function ask(method: "PROPFIND" | "REPORT", url: URL, login: Login, depth: "0" | "1", body: string): Promise<{ url: URL; responses: Element[] } | null> {
+  const found = await reach(url, login, { method, headers: { Depth: depth, "Content-Type": "application/xml; charset=utf-8" }, body: `<?xml version="1.0" encoding="utf-8"?>${body}` });
+  if (!found) return null;
+  const { at, res } = found;
+  if (res.status === 401) throw new Unread("login", say().wrongLogin);
+  if (res.status === 429 || res.status >= 500) throw new Unread("other", say().answered(at.hostname, res.status));
+  if (res.status !== 207) return null;
+  // Elements whose names begin with a colon, WeCom's.
+  const xml = new DOMParser().parseFromString((await res.text()).replace(/<(\/?):/g, "<$1"), "application/xml");
+  return xml.getElementsByTagName("parsererror").length ? null : { url: at, responses: all(xml, "response") };
 }
 
 const all = (of: Document | Element, name: string) => [...of.getElementsByTagNameNS("*", name)];
@@ -202,12 +203,21 @@ export async function events(url: string, login: Login, from: string, to: string
     take(listed);
     // Some list them and leave it to be asked what they are.
     const named = listed.flatMap((x) => (!x.data && x.status !== 404 && x.href && pathOf(x.href, at) !== pathOf(at.href, at) ? [x.href] : []));
-    for (let i = 0; i < named.length; i += BATCH) {
-      const asked = named.slice(i, i + BATCH);
-      const more = ((await ask("REPORT", at, login, "1", multiget(asked)))?.responses ?? []).map(told);
+    /** Which of `asked` the server still doesn't tell of; of one alone, that it is gone counts. */
+    const untold = async (asked: string[]) => {
+      const more = ((await ask("REPORT", at, login, "0", multiget(asked)))?.responses ?? []).map(told);
       take(more);
-      const gone = new Set(more.flatMap((x) => (x.status === 404 ? [pathOf(x.href, at)] : [])));
-      if (!asked.map((href) => pathOf(href, at)).every((path) => got.has(path) || gone.has(path))) throw new Unread("other", say().incomplete(at.hostname));
+      const left = asked.filter((href) => !got.has(pathOf(href, at)));
+      const gone = (href: string) => more.some((x) => x.status === 404 && pathOf(x.href, at) === pathOf(href, at));
+      if (asked.length === 1 && left.length && !gone(left[0])) throw new Unread("other", say().incomplete(at.hostname));
+      return left;
+    };
+    // WeCom tells of the first alone, and of the others as if they were gone: each is asked for by itself before it counts as that.
+    let once = BATCH;
+    while (named.length) {
+      const asked = named.splice(0, once);
+      const left = await untold(asked);
+      if (asked.length > 1) for (const href of left) if (!(await untold([href])).length) once = 1;
     }
     const whole = [...got.values()];
     if (!whole.every(complete)) throw new Unread("other", say().incomplete(at.hostname));
@@ -230,12 +240,17 @@ export async function events(url: string, login: Login, from: string, to: string
   return { items: cals.flatMap((c) => c.items), unreadable: cals.flatMap((c) => c.unreadable) };
 }
 
-/** The calendar an .ics link leads to. */
-export async function linked(url: string): Promise<Calendar> {
+/** The calendar an .ics link leads to, opened with `login` where there is one. */
+export async function linked(url: string, login: Login | null): Promise<Calendar> {
   const at = address(url);
   if (!at) throw new Unread("other", say().noAddress);
-  const res = await nt.fetch(at, { headers: { Accept: "text/calendar, */*;q=0.5" } });
-  if (res.status === 401 || res.status === 403) throw new Unread("login", say().linkClosed);
+  const headers = { Accept: "text/calendar, */*;q=0.5" };
+  const res = login ? (await reach(at, login, { headers }))?.res : await nt.fetch(at, { headers });
+  if (!res) throw new Unread("gone", say().goneThere);
+  if (login && (res.status === 401 || res.status === 403)) throw new Unread("login", say().wrongLinkLogin);
+  // One that signs in some other way, in a browser say, says so; one that doesn't say how may take them.
+  if (res.status === 401 && /(^|,)\s*basic\b/i.test((res.headers.get("www-authenticate") ?? "basic").replace(/"[^"]*"/g, ""))) throw new Unread("login", say().linkLogin);
+  if (res.status === 401 || res.status === 403) throw new Unread("closed", say().linkClosed);
   if (res.status === 404 || res.status === 410) throw new Unread("gone", say().goneThere);
   if (!res.ok) throw new Unread("other", say().answered(at.hostname, res.status));
   const body = await res.text();

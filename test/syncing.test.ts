@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import type { PluginOp, Task } from "@nexttodo/plugin";
-import { bring, forget, leave, keep, keepPassword, passwordOf, settle, subscriptions, type Subscription } from "../src/subscriptions.ts";
+import { bring, forget, leave, keep, keepPassword, passwordOf, read, settle, subscriptions, type Subscription } from "../src/subscriptions.ts";
 
 interface FakeFolder {
   id: string;
@@ -14,8 +14,9 @@ interface FakeFolder {
 let made = 0;
 const stored = { all: new Map<string, unknown>(), device: new Map<string, unknown>() };
 const data = { folders: [] as FakeFolder[], tasks: [] as Task[] };
-/** What the link gives, or why it can't be had; what `nt.apply` does before a change goes in. */
+/** What the link gives, or why it can't be had; what its server answers instead, if it does; what `nt.apply` does before a change goes in. */
 let calendar: () => string;
+let answers: ((url: URL, signed: string | undefined) => { status: number; headers?: Record<string, string> } | undefined) | undefined;
 let before: (ops: PluginOp[]) => void;
 
 const store = (of: Map<string, unknown>) => ({
@@ -31,10 +32,11 @@ Object.assign(globalThis, {
     storage: store(stored.all),
     device: { storage: store(stored.device) },
     data: async () => structuredClone(data),
-    fetch: async () => {
+    fetch: async (url: URL, init?: { headers?: Record<string, string> }) => {
       await new Promise((done) => setTimeout(done, 5));
-      const body = calendar();
-      return { status: 200, ok: true, headers: new Headers(), text: async () => body };
+      const other = answers?.(url, init?.headers?.Authorization);
+      if (other) return new Response(null, other);
+      return new Response(calendar());
     },
     apply: async (ops: PluginOp[]) => {
       before(ops);
@@ -69,6 +71,7 @@ beforeEach(async () => {
   stored.device.clear();
   Object.assign(data, { folders: [], tasks: [] });
   calendar = () => ics([1, 2]);
+  answers = undefined;
   before = () => {};
   await keep("s", link());
 });
@@ -142,4 +145,26 @@ test("a password is one server's and one user's", async () => {
   await keepPassword(at("https://two.co.uk").account, "2");
   await keepPassword(at("https://two.co.uk:8443").account, "3");
   assert.deepEqual(await Promise.all([at("https://one.co.uk"), at("https://two.co.uk"), at("https://two.co.uk:8443"), at("https://co.uk")].map(passwordOf)), ["1", "2", "3", undefined]);
+});
+
+test("a link that takes a user name and password asks for them, and tells them to its own server alone", async () => {
+  const told: string[] = [];
+  const asks = { status: 401, headers: { "www-authenticate": 'Basic realm="x"' } };
+  answers = (url, signed) => {
+    if (signed) told.push(url.host);
+    if (url.pathname === "/moved.ics") return { status: 302, headers: { location: "https://elsewhere.example/a.ics" } };
+    return signed === `Basic ${btoa("li:right")}` ? undefined : asks;
+  };
+  const open = (path: string, password?: string) => {
+    const at = { url: `https://cal.example.com${path}`, link: true } as const;
+    return read(at, password === undefined ? null : { user: "li", password, server: "https://cal.example.com" }).then(
+      (cal) => cal.items.length,
+      (e) => e.why,
+    );
+  };
+  assert.deepEqual([await open("/a.ics"), await open("/a.ics", "wrong"), await open("/a.ics", "right"), await open("/moved.ics", "right")], ["login", "login", 2, "elsewhere"]);
+  assert.deepEqual([...new Set(told)], ["cal.example.com"]);
+  // One that signs in another way can't be helped with them.
+  asks.headers["www-authenticate"] = 'Digest realm="Home, basic"';
+  assert.equal(await open("/a.ics"), "closed");
 });
