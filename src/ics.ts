@@ -427,6 +427,12 @@ function formatter(zone: string): Intl.DateTimeFormat | null {
   return formatters.get(zone)!;
 }
 
+/** The zone called `name`; this device's own for none, or one it doesn't know. */
+export function zoneNamed(name?: string): Zone {
+  const known = name ? formatter(name) : null;
+  return known && ((t) => offsetIn(known, t));
+}
+
 /** How far the zone's clock is ahead of UTC at instant `t`. */
 function offsetIn(f: Intl.DateTimeFormat, t: number): number {
   const p = Object.fromEntries(f.formatToParts(t).map((x) => [x.type, Number(x.value)]));

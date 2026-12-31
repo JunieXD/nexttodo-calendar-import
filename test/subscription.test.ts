@@ -149,7 +149,7 @@ function after(there: Task[], ops: PluginOp[]): Task[] {
   }
   return [...tasks.values()];
 }
-const bring = (there: Task[], wanted: Shown[]) => changes(wanted, there, "folder", id);
+const bring = (there: Task[], wanted: Shown[]) => changes(wanted, there, "folder", id).ops;
 const summary = (ops: PluginOp[]) => ops.map((o) => `${o.op.slice(5)} ${"title" in o ? o.title : "id" in o ? o.id : ""}`);
 
 test("brought in again, nothing changes; what moved is the same task, what is new or gone another", () => {

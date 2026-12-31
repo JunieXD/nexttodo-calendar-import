@@ -1,10 +1,12 @@
-// The part of the page on calendars subscribed to: those there are, one of them, and adding one, by a link or from an account.
+// The part of the page on calendars subscribed to: those there are, one of them, and adding one, by a link, from an account or of this
+// phone's own.
 
 import type { Data } from "@nexttodo/plugin";
-import { type Found, type Login, Unread, address, find } from "./caldav.ts";
-import type { Calendar } from "./ics.ts";
+import { Unread, address, find } from "./caldav.ts";
+import type { Calendar, Color } from "./ics.ts";
 import { actions, button, el, link, row, run, slot, working } from "./dom.ts";
-import { type Subscription, bring, change, dayOf, forget, forgetPassword, keep, keepPassword, leave as unsubscribe, passwordOf, read, subscriptions } from "./subscriptions.ts";
+import { here } from "./phone.ts";
+import { type Subscription, asTasks, bring, canBring, change, dayOf, forget, forgetPassword, keep, keepPassword, leave as unsubscribe, loses, onThisPhone, passwordOf, read, remind, sameSource, subscriptions } from "./subscriptions.ts";
 import { say } from "./text.ts";
 
 /** Those whose servers are known, in the order listed; `editable` where they have several. */
@@ -21,8 +23,17 @@ const SERVICES = [
 ] as const;
 type Service = (typeof SERVICES)[number];
 
-/** Where it is: adding one, by which service or a link, what an account has; or one there is. */
-type At = { at: "add" } | { at: "link" } | { at: "account"; service: Service } | { at: "pick"; login: Login; calendars: Found[]; me: string[] } | { at: "one"; id: string };
+/** One of several to subscribe to, `sub` telling those of one name apart. */
+interface Choice {
+  name: string;
+  sub?: string;
+  color?: Color;
+  what: Pick<Subscription, "url" | "account" | "phone" | "quiet">;
+}
+
+/** Where it is: adding one, by which service or a link, what an account or this phone has; or one there is, and what this phone has for it
+ * to go on from. */
+type At = { at: "add" } | { at: "link" } | { at: "account"; service: Service } | { at: "pick"; choices: Choice[] } | { at: "one"; id: string } | { at: "repick"; id: string; choices: Choice[] };
 
 interface Step {
   at: At;
@@ -69,14 +80,14 @@ export class Subscribing {
   cards(data: Data): Node[] {
     const t = say();
     const can = nt.context.can.fetch;
-    const add = can ? link(t.add, t.addSub, () => this.go({ at: "add" }, t.add)) : row(t.add, t.cantHere);
+    const add = can ? link(t.add, nt.context.can.calendar ? t.addSubPhone : t.addSub, () => this.go({ at: "add" }, t.add)) : row(t.add, t.cantHere);
     return [
       el(
         "nt-card",
         { label: t.subscribed },
         ...this.all.map(([id, s]) => {
           const e = link(s.name, status(s, data), () => this.go({ at: "one", id }, s.name));
-          if (s.color) e.prepend(el("span", { class: "dot", style: `background: ${s.color}` }));
+          e.prepend(...dot(s.color));
           return e;
         }),
         add,
@@ -97,6 +108,7 @@ export class Subscribing {
     switch (at.at) {
       case "add":
         return [
+          ...(nt.context.can.calendar ? [el("nt-card", {}, link(t.phone, t.phoneSub, run(() => this.onPhone())))] : []),
           el("nt-card", {}, link(t.link, t.linkSub, () => this.go({ at: "link" }, t.link))),
           el("nt-card", { label: t.byAccount }, ...SERVICES.map((s) => link(t.services[s.id][0], undefined, () => this.go({ at: "account", service: s }, t.services[s.id][0])))),
         ];
@@ -160,8 +172,11 @@ export class Subscribing {
             const name = user.value.trim();
             if (!name || !password.value) return void (name ? password : user).focus();
             const { calendars, me, login } = await find(server.value, name, password.value);
-            if (calendars.length === 1) await this.subscribe(calendars, login, me);
-            else this.go({ at: "pick", login, calendars, me }, t.pickCalendars);
+            const account = { server: login.server, user: login.user, me };
+            await keepPassword(account, login.password);
+            const choices = calendars.map((c): Choice => ({ name: c.name, color: c.color, what: { url: c.url, account } }));
+            if (choices.length === 1) await this.subscribe(choices);
+            else this.go({ at: "pick", choices }, t.pickCalendars);
           }),
         );
         entered([server, user, password], ok);
@@ -171,38 +186,68 @@ export class Subscribing {
         ];
       }
       case "pick": {
-        const { calendars, login, me } = at;
-        const on = new Set(calendars);
+        const { choices } = at;
+        // Of a phone's own, those of holidays and birthdays too, the user picks; of an account asked for, all unless taken out.
+        const on = new Set(choices.filter((c) => !c.what.phone));
         const ok = button(t.subscribe(on.size), () => {});
         ok.addEventListener(
           "click",
-          working(ok, t.subscribing, () => this.subscribe(calendars.filter((c) => on.has(c)), login, me)),
+          working(ok, t.subscribing, () => this.subscribe(choices.filter((c) => on.has(c)))),
         );
-        const rows = calendars.map((c) => {
-          const sw = el("nt-switch", { slot: "end", checked: true });
+        ok.toggleAttribute("disabled", !on.size);
+        const rows = choices.map((c) => {
+          const sw = el("nt-switch", { slot: "end", checked: on.has(c) });
           sw.addEventListener("change", () => {
             if (!on.delete(c)) on.add(c);
             ok.textContent = t.subscribe(on.size);
             ok.toggleAttribute("disabled", !on.size);
           });
-          return el("nt-row", {}, ...(c.color ? [el("span", { class: "dot", style: `background: ${c.color}` })] : []), c.name, sw);
+          return el("nt-row", {}, ...dot(c.color), c.name, ...(c.sub ? [slot("sub", c.sub)] : []), sw);
         });
         return [el("nt-card", {}, ...rows), actions(ok)];
+      }
+      case "repick": {
+        const { id, choices } = at;
+        const pick = (c: Choice) =>
+          run(async () => {
+            await onThisPhone(id, c.what.phone!.calendar);
+            this.steps.pop()!.undo();
+            this.draw();
+            await bring(id, true);
+          });
+        return [
+          el(
+            "nt-card",
+            {},
+            ...choices.map((c) => {
+              const e = link(c.name, c.sub, pick(c));
+              e.prepend(...dot(c.color));
+              return e;
+            }),
+          ),
+        ];
       }
     }
   }
 
-  private async subscribe(calendars: Found[], login: Login, me: string[]) {
-    const account = { server: login.server, user: login.user, me };
-    await keepPassword(account, login.password);
-    await this.add(calendars.map((c) => ({ name: c.name, folder: nt.id(), url: c.url, ...(c.color && { color: c.color }), account })));
+  /** Asks which of this phone's own calendars, the system asking first whether they may be read: to subscribe to, or which subscription
+   * `id` is to go on from. */
+  private async onPhone(id?: string) {
+    const device = await here();
+    const calendars = await nt.device.calendars();
+    // The phone reminds of what is in its own calendars itself.
+    const choices = calendars.map((c): Choice => ({ name: c.name, sub: c.account, color: c.color as Color | undefined, what: { url: "", phone: { device, calendar: c.id }, quiet: true } }));
+    if (!choices.length) throw new Error(say().noneOnPhone);
+    this.go(id === undefined ? { at: "pick", choices } : { at: "repick", id, choices }, say().pickCalendars);
   }
+
+  private subscribe = (choices: Choice[]) => this.add(choices.map(({ name, color, what }) => ({ name, folder: nt.id(), ...(color && { color }), ...what })));
 
   /** Subscribes to `wanted`, and brings them in, those subscribed to already too; `got`, what the one of them holds, where known. */
   private async add(wanted: Subscription[], got?: Calendar) {
     let events = 0;
     for (const s of wanted) {
-      const [id, there] = this.all.find(([, x]) => x.url === s.url && x.account?.user === s.account?.user) ?? [nt.id(), null];
+      const [id, there] = this.all.find(([, x]) => sameSource(x, s)) ?? [nt.id(), null];
       if (!there) await keep(id, s);
       try {
         events += await bring(id, true, got);
@@ -238,8 +283,32 @@ export class Subscribing {
     const sync = button(t.syncNow, () => {}, "tonal");
     sync.addEventListener(
       "click",
-      working(sync, t.subscribing, () => bring(id, true)),
+      working(sync, t.subscribing, async () => {
+        // Should it not be let be read any more, the system asks again where it still does.
+        if (this.now(id)?.phone) await nt.device.calendars();
+        return bring(id, true);
+      }),
     );
+    const inNext = el("nt-switch", { slot: "end", checked: !!s.tasks });
+    const reminds = el("nt-switch", { slot: "end", checked: !s.quiet });
+    const isOn = (sw: HTMLElement) => (sw as HTMLElement & { checked: boolean }).checked;
+    const turn = (sw: HTMLElement, on: boolean) => ((sw as HTMLElement & { checked: boolean }).checked = on);
+    inNext.addEventListener(
+      "change",
+      run(async () => {
+        const on = isOn(inNext);
+        if (!on && loses(this.now(id)!, data) && !(await nt.ui.confirm(t.asEventsAsk))) return void turn(inNext, true);
+        await asTasks(id, on);
+        // At once: tasks, for which each event is to be known whatever they are called; events, for nothing ticked to stay.
+        const s = this.now(id);
+        if (s && (await canBring(s))) await bring(id, true);
+      }),
+    );
+    reminds.addEventListener(
+      "change",
+      run(() => remind(id, isOn(reminds))),
+    );
+    const note = slot("note");
     const leave = button(
       t.unsubscribe,
       run(async () => {
@@ -253,8 +322,10 @@ export class Subscribing {
       }),
       "text",
     );
-    const here = el("div", {});
+    const signIn = el("div", {});
     const odd = el("nt-row", {});
+    const repick = link(t.repick, t.repickSub, run(() => this.onPhone(id)));
+    repick.hidden = true;
     const update = (now: Data) => {
       data = now;
       const s = this.now(id);
@@ -263,9 +334,16 @@ export class Subscribing {
       state.textContent = status(s, data);
       odd.hidden = !s.odd;
       if (s.odd) odd.replaceChildren(t.odd(s.odd.length), slot("sub", t.oddSub(s.odd.join(nt.context.language === "zh" ? "、" : ", "))));
-      if (s.account) void this.password(id, s, here, sync);
+      for (const [sw, on] of [[inNext, !!s.tasks], [reminds, !s.quiet]] as const) if (isOn(sw) !== on) turn(sw, on);
+      note.textContent = [s.tasks ? t.asTasksHere : t.asEventsHere, s.phone ? t.byPhone : t.byAny].join(nt.context.language === "zh" ? "" : " ");
+      void canBring(s).then((can) => {
+        if (!s.account) sync.hidden = !can;
+        repick.hidden = !s.phone || !nt.context.can.calendar || (can && !s.failed?.stop);
+      });
+      if (s.account) void this.password(id, s, signIn, sync);
     };
-    return { nodes: [el("nt-card", {}, labelled(t.name, name), state, odd, slot("note", t.subscribedNote)), here, actions(leave, sync)], update };
+    const switches = [el("nt-row", {}, t.inNext, slot("sub", t.inNextSub), inNext), el("nt-row", {}, t.reminds, slot("sub", s.phone ? t.remindsPhone : t.remindsSub), reminds)];
+    return { nodes: [el("nt-card", {}, labelled(t.name, name), state, odd, repick), signIn, el("nt-card", {}, ...switches, note), actions(leave, sync)], update };
   }
 
   /** The account's password, to type where this device has none or the server doesn't take it. */
@@ -289,6 +367,8 @@ export class Subscribing {
     into.replaceChildren(el("nt-card", { label: has ? t.password : t.typePassword }, labelled(`${t.password}（${s.account!.user}）`, password), slot("note", has ? t.typePasswordNote : `${t.noPassword}${nt.context.language === "zh" ? "。" : ". "}${t.passwordNote}`)), actions(ok));
   }
 }
+
+const dot = (color?: Color) => (color ? [el("span", { class: "dot", style: `background: ${color}` })] : []);
 
 const count = (s: Subscription, data: Data) => data.tasks.filter((t) => t.folder_id === s.folder).length;
 
